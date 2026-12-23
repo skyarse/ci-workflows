@@ -496,28 +496,28 @@ jobs:
 
       - name: Upload repository SARIF
         if: steps.files.outputs.repository == 'true'
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/trivy-sarif/repository.sarif
           category: trivy-scheduled-repository
 
       - name: Upload AppImage SARIF
         if: steps.files.outputs.appimage == 'true'
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/trivy-sarif/appimage.sarif
           category: trivy-scheduled-appimage
 
       - name: Upload Flatpak SARIF
         if: steps.files.outputs.flatpak == 'true'
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/trivy-sarif/flatpak.sarif
           category: trivy-scheduled-flatpak
 
       - name: Upload image SARIF
         if: steps.files.outputs.image == 'true'
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/trivy-sarif/image.sarif
           category: trivy-scheduled-image
