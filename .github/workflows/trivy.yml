@@ -79,10 +79,22 @@ jobs:
           set -euo pipefail
           appimage=$(find "${RUNNER_TEMP}/trivy-artifacts/appimage" -type f -name '*.AppImage' | head -n 1)
           test -n "$appimage"
-          cp -- "$appimage" "${RUNNER_TEMP}/trivy-targets/app.AppImage"
-          chmod +x "${RUNNER_TEMP}/trivy-targets/app.AppImage"
+          # Read the SquashFS superblock without executing the downloaded runtime.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends squashfs-tools
+          offset=$(python3 - "$appimage" <<'PY'
+          import mmap, sys
+          with open(sys.argv[1], 'rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as data:
+              pos = data.find(b'hsqs')
+              while pos >= 0 and data[pos+28:pos+32] != bytes([4, 0, 0, 0]):
+                  pos = data.find(b'hsqs', pos + 1)
+              if pos < 0:
+                  sys.exit('Missing SquashFS 4.0 filesystem')
+              print(pos)
+          PY
+          )
           mkdir -p "${RUNNER_TEMP}/trivy-targets/appimage"
-          (cd "${RUNNER_TEMP}/trivy-targets/appimage" && "${RUNNER_TEMP}/trivy-targets/app.AppImage" --appimage-extract >/dev/null)
+          unsquashfs -no-xattrs -offset "$offset" -dest "${RUNNER_TEMP}/trivy-targets/appimage/squashfs-root" "$appimage"
 
       - name: Download Flatpak artifact
         if: inputs.flatpak-artifact != ''

@@ -68,6 +68,7 @@ jobs:
           fi
 
           if [[ -n "$tag" ]]; then
+            [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]] || exit 1
             echo "Auditing release: $tag"
             gh api "repos/$GITHUB_REPOSITORY/tarball/$tag" > "$work/source.tar.gz"
             tar -xzf "$work/source.tar.gz" --strip-components=1 -C "$work/repo"
@@ -83,9 +84,22 @@ jobs:
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$work/assets" --pattern '*.AppImage'
             appimage=$(find "$work/assets" -maxdepth 1 -name '*.AppImage' | head -n 1)
             test -n "$appimage"
-            chmod +x "$appimage"
+            # Read the SquashFS superblock without executing the downloaded runtime.
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends squashfs-tools
+            offset=$(python3 - "$appimage" <<'PY'
+          import mmap, sys
+          with open(sys.argv[1], 'rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as data:
+              pos = data.find(b'hsqs')
+              while pos >= 0 and data[pos+28:pos+32] != bytes([4, 0, 0, 0]):
+                  pos = data.find(b'hsqs', pos + 1)
+              if pos < 0:
+                  sys.exit('Missing SquashFS 4.0 filesystem')
+              print(pos)
+          PY
+            )
             mkdir -p "$work/appimage"
-            (cd "$work/appimage" && "$appimage" --appimage-extract >/dev/null)
+            unsquashfs -no-xattrs -offset "$offset" -dest "$work/appimage/squashfs-root" "$appimage"
             has_appimage="true"
           fi
 
