@@ -10,5 +10,6 @@ updates:
       timezone: UTC
     groups:
       actions:
+        update-types: [minor, patch]
         patterns:
           - "*"

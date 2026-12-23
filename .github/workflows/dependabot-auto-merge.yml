@@ -1,103 +1,80 @@
 name: Dependabot Auto-Merge
 
 on:
-  workflow_call: {}
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_call:
+    inputs:
+      required-checks:
+        description: Comma-separated names of build and Trivy jobs that must succeed
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
 
 jobs:
   auto-merge:
-    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      !github.event.pull_request.draft
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
-    permissions:
-      contents: write
-      pull-requests: write
+    timeout-minutes: 35
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-        with:
-          github-token: ${{ github.token }}
 
-      - name: Skip major updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-major'
-        run: |
-          echo "Skipping auto-merge for major update: ${{ steps.metadata.outputs.dependency-names }}"
-
-      - name: Approve and auto-merge non-major Dependabot PR
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+      - name: Merge verified patch and minor updates
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REPO: ${{ github.repository }}
-          SELF_RUN_ID: ${{ github.run_id }}
+          REQUIRED: ${{ inputs.required-checks || 'validate,security / scan' }}
         run: |
           set -euo pipefail
-
-          gh pr review --approve "$PR_URL"
-
-          merge_err=$(mktemp)
-          if gh pr merge --auto --squash --delete-branch "$PR_URL" 2>"$merge_err"; then
-            echo "Enabled GitHub auto-merge for PR #$PR_NUMBER."
-            exit 0
-          fi
-
-          cat "$merge_err" >&2
-          # When a repository has no required status checks configured on the target branch,
-          # GitHub rejects `gh pr merge --auto`. Wait for all other check runs on HEAD_SHA to
-          # succeed, then squash-merge directly.
           python3 - <<'PY'
           import json, os, subprocess, sys, time
 
-          repo = os.environ["REPO"]
-          sha = os.environ["HEAD_SHA"]
-          pr_number = os.environ["PR_NUMBER"]
-          self_run_id = str(os.environ["SELF_RUN_ID"])
-
-          def gh_json(args):
-              out = subprocess.check_output(["gh", *args], text=True)
-              return json.loads(out)
-
-          # Allow peer workflows triggered by the PR push/sync a brief window to register.
-          time.sleep(20)
-          deadline = time.monotonic() + 20 * 60
-
+          required = {name.strip() for name in os.environ['REQUIRED'].split(',')}
+          if '' in required or not any(name.endswith(' / scan') for name in required):
+              sys.exit('Build and Trivy checks must be configured')
+          deadline = time.monotonic() + 1800
           while True:
-              runs = gh_json(["api", f"repos/{repo}/commits/{sha}/check-runs", "--paginate"]).get("check_runs", [])
-              other_runs = [
-                  r for r in runs
-                  if f"/runs/{self_run_id}/" not in (r.get("details_url") or "")
-                  and r.get("name") != "auto-merge"
-              ]
-              pending = [r for r in other_runs if r.get("status") != "completed"]
-              failed = [
-                  r for r in other_runs
-                  if r.get("status") == "completed"
-                  and r.get("conclusion") not in ("success", "neutral", "skipped")
-              ]
-              if failed:
-                  names = ", ".join(f"{r['name']} ({r['conclusion']})" for r in failed)
-                  print(f"Blocking auto-merge due to failed check(s): {names}", file=sys.stderr)
-                  sys.exit(1)
-              if not pending:
+              pr = json.loads(subprocess.check_output([
+                  'gh', 'pr', 'view', os.environ['PR_URL'], '--json',
+                  'state,isDraft,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup'
+              ]))
+              if (pr['state'] != 'OPEN' or pr['isDraft'] or pr['baseRefName'] != 'main'
+                      or pr['headRefOid'] != os.environ['HEAD_SHA']):
+                  sys.exit('Pull request changed')
+              jobs = [job for job in pr['statusCheckRollup']
+                      if job.get('name') not in ('auto-merge', 'auto-merge / auto-merge')]
+              passed = {job['name'] for job in jobs if job.get('conclusion') == 'SUCCESS'}
+              for job in jobs:
+                  result = job.get('conclusion') or job.get('state')
+                  if result in ('FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STALE'):
+                      sys.exit('A check failed, leaving the pull request open')
+              if pr['mergeable'] == 'CONFLICTING':
+                  sys.exit('Merge conflicts require manual review')
+              pending = any(job.get('status') in ('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
+                            or job.get('state') == 'PENDING' for job in jobs)
+              if (required <= passed and not pending and pr['mergeable'] == 'MERGEABLE'
+                      and pr['mergeStateStatus'] in ('CLEAN', 'UNSTABLE')):
                   break
               if time.monotonic() >= deadline:
-                  names = ", ".join(r["name"] for r in pending)
-                  print(f"Timed out waiting for check(s): {names}", file=sys.stderr)
-                  sys.exit(1)
-              time.sleep(15)
-
-          pr = gh_json(["pr", "view", pr_number, "--repo", repo, "--json", "state,mergeable,headRefOid"])
-          if pr.get("state") != "OPEN":
-              print("PR is no longer open; nothing to merge.")
-              sys.exit(0)
-          if pr.get("headRefOid") != sha:
-              print("PR head commit changed while waiting; deferring to newer run.")
-              sys.exit(0)
-          if pr.get("mergeable") == "CONFLICTING":
-              print("PR has merge conflicts; leaving open.", file=sys.stderr)
-              sys.exit(1)
+                  sys.exit('Missing required checks or blocked merge')
+              time.sleep(20)
           PY
-
-          gh pr merge --squash --delete-branch "$PR_URL"
+          gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$HEAD_SHA"

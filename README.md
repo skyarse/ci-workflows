@@ -8,7 +8,7 @@ Shared GitHub Actions reusable workflows for `skyarse` repositories, standardize
 | :--- | :--- |
 | `.github/workflows/trivy.yml` | Read-only Trivy scan (repo, AppImage, Flatpak, or Docker image) with unwaived SARIF upload in a separate job and blocking gate on fixed `HIGH`/`CRITICAL` findings (respecting `.trivyignore.yaml`) plus secrets. |
 | `.github/workflows/trivy-scheduled.yml` | Weekly/manual audit of the repository and latest published release artifacts (AppImage/Flatpak/image), waiver hygiene check for `.trivyignore.yaml`, SARIF upload, and single tracking issue management. |
-| `.github/workflows/dependabot-auto-merge.yml` | Approves and auto-merges non-major Dependabot PRs (`pull_request_target`, no PR code checkout). |
+| `.github/workflows/dependabot-auto-merge.yml` | Merges verified patch and minor Dependabot updates after CI and Trivy pass (`pull_request_target`, no PR code checkout). |
 | `.github/workflows/sync-main-to-dev.yml` | Fast-forwards or merges `main` into `dev` automatically; opens or updates a single `sync/main-to-dev` PR when conflicts occur. |
 
 ## Usage
@@ -32,11 +32,17 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  checks: read
+  statuses: read
 
 jobs:
   auto-merge:
-    uses: skyarse/ci-workflows/.github/workflows/dependabot-auto-merge.yml@<sha> # v1.0.0
+    uses: skyarse/ci-workflows/.github/workflows/dependabot-auto-merge.yml@<sha>
+    with:
+      required-checks: "tests,security / scan"
 ```
+
+Use the exact job names from the PR checks. Restrict the Actions policy for `pull_request_target` to this caller file. Keep required checks enabled on `main`. A missing check, a failed job or an unknown update type leaves the branch open.
 
 ### `sync-main-to-dev.yml`
 

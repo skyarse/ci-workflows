@@ -1,6 +1,7 @@
 name: Validate Workflows
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, dev]
   pull_request:
@@ -32,3 +33,13 @@ jobs:
                   yaml.safe_load(fh)
               print(f"OK: {path}")
           PY
+
+      - run: python3 -m unittest discover -s tests
+
+  security:
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      upload-sarif: ${{ github.event_name != 'pull_request' }}
