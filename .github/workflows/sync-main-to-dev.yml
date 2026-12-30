@@ -22,10 +22,10 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Check out target branch
+      - name: Check out source branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.target-branch }}
+          ref: refs/heads/${{ inputs.source-branch }}
           fetch-depth: 0
           token: ${{ github.token }}
 
@@ -41,7 +41,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git fetch origin "$SOURCE_BRANCH" "$TARGET_BRANCH"
+          git check-ref-format --branch "$SOURCE_BRANCH"
+          git check-ref-format --branch "$TARGET_BRANCH"
+          git fetch --prune --no-tags origin 'refs/heads/*:refs/remotes/origin/*'
+          source_sha=$(git rev-parse --verify "refs/remotes/origin/$SOURCE_BRANCH^{commit}")
+
+          if ! git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
+            # A create-only request cannot move a branch recreated by another run.
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/heads/$TARGET_BRANCH" -f sha="$source_sha" --silent
+            echo "Created $TARGET_BRANCH from $SOURCE_BRANCH."
+            exit 0
+          fi
 
           if git merge-base --is-ancestor "origin/$SOURCE_BRANCH" "origin/$TARGET_BRANCH"; then
             echo "$TARGET_BRANCH already contains $SOURCE_BRANCH."
@@ -64,7 +75,7 @@ jobs:
           echo "Merge conflict detected; opening or updating $SYNC_BRANCH PR."
           git merge --abort
           git checkout -B "$SYNC_BRANCH" "origin/$SOURCE_BRANCH"
-          git push --force origin "HEAD:$SYNC_BRANCH"
+          git push origin "HEAD:refs/heads/$SYNC_BRANCH"
 
           existing_pr=$(gh pr list --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')
           body=$(printf 'Automated sync from `%s` into `%s` hit a merge conflict.\n\nResolve conflicts manually and merge this PR.' "$SOURCE_BRANCH" "$TARGET_BRANCH")

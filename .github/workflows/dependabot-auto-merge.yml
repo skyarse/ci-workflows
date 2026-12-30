@@ -24,6 +24,7 @@ jobs:
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/') &&
       github.event.pull_request.base.ref == 'main' &&
       !github.event.pull_request.draft
     runs-on: ubuntu-26.04
@@ -39,16 +40,45 @@ jobs:
           steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REQUIRED: ${{ inputs.required-checks || 'validate,security / scan' }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, sys, time
+          import json, os, re, subprocess, sys, time
+
+          def leave_open(reason):
+              print(f"::notice::{reason}. Leaving the pull request open.")
+              sys.exit(0)
+
+          def cargo_version(value):
+              match = re.fullmatch(r'v?(\d+)\.(\d+)(?:\.(\d+))?', value or '')
+              if not match:
+                  leave_open('Unrecognized Cargo version')
+              return tuple(map(int, match.groups('0')))
+
+          # The scalar version outputs describe only the first member of a group.
+          dependencies = json.loads(os.environ['DEPENDENCIES'] or '[]')
+          ecosystem = os.environ['ECOSYSTEM']
+          if not ecosystem or not isinstance(dependencies, list) or not dependencies:
+              leave_open('Missing dependency metadata')
+          for dep in dependencies:
+              if (dep.get('packageEcosystem') != ecosystem or dep.get('updateType') not in
+                      ('version-update:semver-patch', 'version-update:semver-minor')):
+                  leave_open('Manual dependency review required')
+              if ecosystem.lower() == 'cargo':
+                  old = cargo_version(dep.get('prevVersion'))
+                  new = cargo_version(dep.get('newVersion'))
+                  if (new <= old or old[0] != new[0] or
+                          (old[0] == 0 and (old[1] != new[1] or old[1] == 0))):
+                      leave_open('Cargo versions are outside the compatible range')
 
           required = {name.strip() for name in os.environ['REQUIRED'].split(',')}
-          if '' in required or not any(name.endswith(' / scan') for name in required):
+          if ('' in required or not any(not name.endswith(' / scan') for name in required)
+                  or not any(name.endswith(' / scan') for name in required)):
               sys.exit('Build and Trivy checks must be configured')
           deadline = time.monotonic() + 1800
           while True:
@@ -58,23 +88,29 @@ jobs:
               ]))
               if (pr['state'] != 'OPEN' or pr['isDraft'] or pr['baseRefName'] != 'main'
                       or pr['headRefOid'] != os.environ['HEAD_SHA']):
-                  sys.exit('Pull request changed')
+                  leave_open('Pull request changed')
               jobs = [job for job in pr['statusCheckRollup']
                       if job.get('name') not in ('auto-merge', 'auto-merge / auto-merge')]
               passed = {job['name'] for job in jobs if job.get('conclusion') == 'SUCCESS'}
               for job in jobs:
                   result = job.get('conclusion') or job.get('state')
                   if result in ('FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STALE'):
-                      sys.exit('A check failed, leaving the pull request open')
+                      leave_open('A check did not pass')
+                  if job.get('name') in required and result in ('SKIPPED', 'NEUTRAL'):
+                      leave_open('A required check was skipped or neutral')
               if pr['mergeable'] == 'CONFLICTING':
-                  sys.exit('Merge conflicts require manual review')
+                  leave_open('Merge conflicts require manual review')
               pending = any(job.get('status') in ('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
                             or job.get('state') == 'PENDING' for job in jobs)
               if (required <= passed and not pending and pr['mergeable'] == 'MERGEABLE'
                       and pr['mergeStateStatus'] in ('CLEAN', 'UNSTABLE')):
                   break
               if time.monotonic() >= deadline:
-                  sys.exit('Missing required checks or blocked merge')
+                  leave_open('Missing required checks or blocked merge')
               time.sleep(20)
+
+          subprocess.run([
+              'gh', 'pr', 'merge', os.environ['PR_URL'], '--squash', '--delete-branch',
+              '--match-head-commit', os.environ['HEAD_SHA'],
+          ], check=True)
           PY
-          gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$HEAD_SHA"
