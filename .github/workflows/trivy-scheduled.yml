@@ -420,7 +420,16 @@ jobs:
               with open(gh_out, "a", encoding="utf-8") as fh:
                   fh.write(f"has-sarif={'true' if sarif_files else 'false'}\n")
 
-          if os.environ.get("CREATE_ISSUE") == "true":
+          create_issue = os.environ.get("CREATE_ISSUE") == "true"
+          if create_issue:
+              repo = os.environ["GITHUB_REPOSITORY"]
+              create_issue = json.loads(subprocess.check_output([
+                  "gh", "api", f"repos/{repo}", "--jq", ".has_issues",
+              ], text=True))
+              if not create_issue:
+                  print("::notice::Issues disabled. See the audit in the job summary.")
+
+          if create_issue:
               issue_title = "Trivy security audit: actionable findings"
               run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
               existing = json.loads(subprocess.check_output([
