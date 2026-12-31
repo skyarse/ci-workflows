@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +15,10 @@ import yaml
 class MergeChecks(unittest.TestCase):
     def setUp(self):
         workflow = Path(".github/workflows/dependabot-auto-merge.yml")
-        steps = yaml.safe_load(workflow.read_text())["jobs"]["auto-merge"]["steps"]
+        self.jobs = yaml.safe_load(workflow.read_text())["jobs"]
+        steps = self.jobs["auto-merge"]["steps"]
+        self.output = tempfile.NamedTemporaryFile()
+        self.addCleanup(self.output.close)
         body = steps[-1]["run"]
         script, trailer = body.split("<<'PY'\n")[1].split("\nPY\n")
         self.assertFalse(trailer.strip(), "No shell commands may run after a skipped merge")
@@ -30,6 +34,7 @@ class MergeChecks(unittest.TestCase):
                    required="tests,security / scan", error=None):
         data = [self.dep] if deps is None else deps
         with patch.dict(os.environ, REQUIRED=required, PR_URL="test", HEAD_SHA="abc",
+                        GITHUB_OUTPUT=self.output.name,
                         DEPENDENCIES=json.dumps(data), ECOSYSTEM=ecosystem), \
                 patch("subprocess.check_output", return_value=json.dumps(self.pr)), \
                 patch("subprocess.run") as command, redirect_stdout(StringIO()) as output, \
@@ -47,6 +52,27 @@ class MergeChecks(unittest.TestCase):
                 if not error:
                     self.assertIn("::notice::", output.getvalue())
                 command.assert_not_called()
+        self.assertEqual(self.output.read(), b"merged=true\n" if merge else b"")
+
+    def test_only_a_completed_merge_starts_the_shared_sync(self):
+        merge = self.jobs["auto-merge"]
+        self.assertEqual(merge["steps"][-1]["id"], "merge")
+        self.assertEqual(merge["outputs"]["merged"], "${{ steps.merge.outputs.merged }}")
+        sync = self.jobs["sync"]
+        self.assertEqual(sync["needs"], "auto-merge")
+        self.assertEqual(sync["if"], "needs.auto-merge.outputs.merged == 'true'")
+        self.assertEqual(sync["uses"], "./.github/workflows/sync-main-to-dev.yml")
+        self.assertEqual(sync["permissions"], {"contents": "write", "pull-requests": "write"})
+
+    def test_failed_merge_does_not_request_sync(self):
+        with patch.dict(os.environ, REQUIRED="tests,security / scan", PR_URL="test", HEAD_SHA="abc",
+                        DEPENDENCIES=json.dumps([self.dep]), ECOSYSTEM="cargo",
+                        GITHUB_OUTPUT=self.output.name), \
+                patch("subprocess.check_output", return_value=json.dumps(self.pr)), \
+                patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "gh")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            exec(self.script, {})
+        self.assertEqual(self.output.read(), b"")
 
     def test_allowed_updates(self):
         self.run_checks(merge=True)

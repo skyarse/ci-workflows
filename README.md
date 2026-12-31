@@ -42,6 +42,8 @@ jobs:
       required-checks: "tests,security / scan"
 ```
 
+A successful auto-merge calls the shared sync workflow directly to bring `main` into `dev`. GitHub does not start a push workflow for merges made with `GITHUB_TOKEN`. Keep the separate push trigger for other changes to `main`. Both paths use the same synchronization queue.
+
 Use the exact job names from the PR checks. Restrict the Actions policy for `pull_request_target` to this caller file. Keep required checks enabled on `main`. A failed, missing or skipped required check leaves the PR open. The merge job records a notice and the original build or security failure remains visible. Each Cargo update in a group must stay within the same compatible version range. Changes between 0.x minor versions and updates to 0.0.x require manual review.
 
 ### `sync-main-to-dev.yml`

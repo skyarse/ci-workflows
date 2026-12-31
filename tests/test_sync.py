@@ -34,8 +34,8 @@ class BranchSync(unittest.TestCase):
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.test",
                  "commit", "-m", "fixture")
 
-    def sync(self):
-        stub = """
+    def sync(self, stub=None):
+        stub = stub or """
         gh() {
             if [[ "$1 $2" == 'pr list' ]]; then return 0; fi
             [[ "$*" == "api --method POST repos/owner/repo/git/refs -f ref=refs/heads/dev -f sha=$(git rev-parse main) --silent" ]] || return 1
@@ -50,6 +50,45 @@ class BranchSync(unittest.TestCase):
         self.sync()
         self.sync()
         self.assertEqual(self.git("--git-dir=origin.git", "rev-parse", "dev"),
+                         self.git("rev-parse", "main"))
+
+    def test_auto_merge_and_repeat_fast_forward_to_latest_main(self):
+        self.git("push", "origin", "main:dev")
+        self.commit("first-update")
+        self.commit("second-update")
+        self.git("push", "origin", "main")
+        self.sync()
+        self.sync()
+        self.assertEqual(self.git("--git-dir=origin.git", "rev-parse", "dev"),
+                         self.git("rev-parse", "main"))
+
+    def test_conflict_reuses_one_pr_and_preserves_dev(self):
+        self.git("checkout", "-b", "dev")
+        for branch in ("dev", "main"):
+            self.git("checkout", branch)
+            (self.root / "main").write_text(branch + "-change")
+            self.git("add", "main")
+            self.commit(branch + "-only")
+            self.git("push", "origin", branch)
+        stub = """
+        gh() {
+            case "$1 $2" in
+                "pr list") if [[ -f created ]]; then echo 42; fi ;;
+                "pr create") [[ "$*" == *"--base dev --head sync/main-to-dev"* ]] || return 1
+                             echo create >> created ;;
+                "pr edit") [[ "$3" == 42 ]] || return 1
+                           echo edit >> created ;;
+                *) return 1 ;;
+            esac
+        }
+        """
+        for _ in range(2):
+            self.sync(stub)
+        self.assertEqual((self.root / "created").read_text().split(), ["create", "edit"])
+        for branch in ("main", "dev"):
+            self.assertEqual(self.git("--git-dir=origin.git", "show", branch + ":main"),
+                             branch + "-change")
+        self.assertEqual(self.git("--git-dir=origin.git", "rev-parse", "sync/main-to-dev"),
                          self.git("rev-parse", "main"))
 
     def test_existing_dev_preserves_changes(self):

@@ -17,6 +17,9 @@ on:
 jobs:
   sync:
     runs-on: ubuntu-26.04
+    concurrency:
+      group: sync-${{ inputs.source-branch }}-to-${{ inputs.target-branch }}
+      cancel-in-progress: false
     timeout-minutes: 10
     permissions:
       contents: write

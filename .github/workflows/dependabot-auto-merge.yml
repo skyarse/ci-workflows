@@ -29,12 +29,15 @@ jobs:
       !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 35
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
       - name: Merge verified patch and minor updates
+        id: merge
         if: >-
           steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor'
@@ -113,4 +116,15 @@ jobs:
               'gh', 'pr', 'merge', os.environ['PR_URL'], '--squash', '--delete-branch',
               '--match-head-commit', os.environ['HEAD_SHA'],
           ], check=True)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print('merged=true', file=output)
           PY
+
+  # A merge made with GITHUB_TOKEN does not trigger the usual push workflow.
+  sync:
+    needs: auto-merge
+    if: needs.auto-merge.outputs.merged == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/sync-main-to-dev.yml
