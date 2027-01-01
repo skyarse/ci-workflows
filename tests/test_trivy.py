@@ -111,3 +111,23 @@ class ReleaseSafety(unittest.TestCase):
         self.assertEqual((self.root / "trivy-targets/archives/xpi/manifest.json").read_bytes(), b"{}")
         (src / "extra.xpi").write_bytes(b"")
         self.guard("prepare", ok=False)
+
+
+class TrivyWorkflows(unittest.TestCase):
+    def test_scans_use_one_database_and_enforce_both_archive_checks(self):
+        import yaml
+        for file, job in [("trivy", "scan"), ("trivy-scheduled", "audit")]:
+            data = yaml.safe_load(Path(f".github/workflows/{file}.yml").read_text())
+            steps = data["jobs"][job]["steps"]
+            by_id = {s["id"]: i for i, s in enumerate(steps) if "id" in s}
+            scans = [i for i, s in enumerate(steps) if "aquasecurity/trivy-action@" in s.get("uses", "")]
+            self.assertLess(by_id["databases"], min(scans))
+            self.assertGreater(by_id["freshness"], max(scans))
+            for i in scans:
+                config = steps[i]["with"]
+                self.assertIs(config["cache"], False)
+                self.assertIs(config["skip-setup-trivy"], True)
+                self.assertEqual(config["cache-dir"], "${{ runner.temp }}/trivy-cache")
+            for gate in ("gate-archives", "secrets-archives"):
+                self.assertEqual(steps[by_id[gate]]["with"]["exit-code"], "1")
+                self.assertIn(f"steps.{gate}.outcome == 'failure'", steps[-1]["if"])

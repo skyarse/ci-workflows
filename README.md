@@ -6,7 +6,7 @@ Shared GitHub Actions reusable workflows for `skyarse` repositories, standardize
 
 | Workflow | Purpose |
 | :--- | :--- |
-| `.github/workflows/trivy.yml` | Read-only Trivy scan (repo, AppImage, Flatpak, or Docker image) with unwaived SARIF upload in a separate job and blocking gate on fixed `HIGH`/`CRITICAL` findings (respecting `.trivyignore.yaml`) plus secrets. |
+| `.github/workflows/trivy.yml` | Read-only Trivy scan (repo, AppImage, Flatpak, APK, XPI or Docker image) with unwaived SARIF upload in a separate job and blocking gate on fixed `HIGH`/`CRITICAL` findings (respecting `.trivyignore.yaml`) plus secrets. |
 | `.github/workflows/trivy-scheduled.yml` | Weekly/manual audit of the repository and latest published release artifacts (AppImage/Flatpak/image), waiver hygiene check for `.trivyignore.yaml`, SARIF upload, and tracking issue management when Issues are enabled. Disabling Issues leaves the security gate and reports active. |
 | `.github/workflows/dependabot-auto-merge.yml` | Merges verified patch and minor Dependabot updates after CI and Trivy pass (`pull_request_target`, no PR code checkout). |
 | `.github/workflows/sync-main-to-dev.yml` | Creates a missing `dev` from `main`, merges regular updates and opens or updates a single `sync/main-to-dev` PR when conflicts occur. |
@@ -65,6 +65,12 @@ jobs:
 ```
 
 ### `trivy.yml`
+
+Use `source-sha` for a scheduled snapshot. Supply one final package of each requested type through `appimage-artifact`, `flatpak-artifact`, `apk-artifact` or `xpi-artifact`. APK scans also require the Java index. Weekly audits accept `scan-apk` and `scan-xpi`.
+
+Each job fetches fresh data and reports its timestamps in UTC. Data must be younger than 24 hours and within the provider's update window. A stale database produces a warning on ordinary `dev` builds and no publication deadline. Other scans fail on stale data. Missing or invalid data fails the scan.
+
+Require the security job to succeed. Before uploading, use `.github/actions/trivy` at the same pinned revision with `phase: publish`, the scan's `valid-until` and `digest` outputs, and one final directory per line in `package-dirs`. Rerun the scan if the deadline passes or a package changes.
 
 ```yaml
 security:
