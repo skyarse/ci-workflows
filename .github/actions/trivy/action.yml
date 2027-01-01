@@ -1,0 +1,60 @@
+name: Check Trivy data and release packages
+description: Fetch a clean database, attest the scan and verify its expiry before upload.
+inputs:
+  phase:
+    description: prepare before scans, verify after scans, or publish before uploading
+    required: true
+  java-db:
+    description: Require the Java index for Android packages
+    default: 'false'
+  valid-until:
+    description: Earliest expiry returned by the scan
+    default: ''
+  digest:
+    description: Fingerprint of the scanned packages
+    default: ''
+  package-dirs:
+    description: One directory of final release files per line
+    default: ''
+outputs:
+  valid-until:
+    description: Exclusive publication deadline in Unix seconds
+    value: ${{ steps.guard.outputs.valid-until }}
+  digest:
+    description: Fingerprint of the scanned packages
+    value: ${{ steps.guard.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Trivy
+      if: inputs.phase == 'prepare'
+      uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+      with:
+        version: v0.70.0
+        cache: false
+    - name: Fetch current databases without restoring a previous snapshot
+      if: inputs.phase == 'prepare'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        JAVA_DB: ${{ inputs.java-db }}
+        TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache
+      run: |
+        set -euo pipefail
+        mkdir "$TRIVY_CACHE_DIR"
+        trap 'echo "**Trivy database download failed. Publication blocked.**" >> "$GITHUB_STEP_SUMMARY"' ERR
+        trivy image --download-db-only --no-progress
+        echo 'TRIVY_SKIP_DB_UPDATE=true' >> "$GITHUB_ENV"
+        if [[ "$JAVA_DB" == true ]]; then
+          trivy image --download-java-db-only --no-progress
+          echo 'TRIVY_SKIP_JAVA_DB_UPDATE=true' >> "$GITHUB_ENV"
+        fi
+    - id: guard
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        JAVA_DB: ${{ inputs.java-db }}
+        VALID_UNTIL: ${{ inputs.valid-until }}
+        DIGEST: ${{ inputs.digest }}
+        PACKAGE_DIRS: ${{ inputs.package-dirs }}
+      run: python3 -I "$GITHUB_ACTION_PATH/guard.py"

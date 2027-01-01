@@ -1,0 +1,113 @@
+"""Exercise the same metadata and artifact checks that run on GitHub runners."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+GUARD = Path(".github/actions/trivy/guard.py").resolve()
+NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+class ReleaseSafety(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / "output"
+        self.summary = self.root / "summary"
+        self.metadata()
+
+    def metadata(self, db="db", age=1, due=4):
+        path = self.root / "trivy-cache" / db / "metadata.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        name = "trivy-java.db" if db == "java-db" else "trivy.db"
+        (path.parent / name).write_bytes(b"fixture")
+        path.write_text(json.dumps({
+            "UpdatedAt": (NOW - dt.timedelta(hours=age)).isoformat(),
+            "NextUpdate": (NOW + dt.timedelta(hours=due)).isoformat(),
+            "DownloadedAt": NOW.isoformat(),
+        }))
+        return path
+
+    def guard(self, phase="verify", ok=True, **kwargs):
+        self.out.write_text("")
+        env = dict(RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(self.out),
+                   GITHUB_STEP_SUMMARY=str(self.summary), GITHUB_REF="refs/heads/main",
+                   GITHUB_EVENT_NAME="push", PHASE=phase)
+        result = subprocess.run(["python3", "-I", GUARD], cwd=self.root, text=True,
+                                capture_output=True, env={**os.environ, **env, **kwargs})
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return dict(x.split("=", 1) for x in self.out.read_text().splitlines())
+
+    def test_deadline_is_earlier_of_next_update_and_age_limit(self):
+        for age, due, remaining in [(3, 5, 5), (21, 8, 3)]:
+            self.metadata(age=age, due=due)
+            self.assertEqual(int(self.guard()["valid-until"]), NOW.timestamp() + remaining * 3600)
+        self.assertIn("UTC", self.summary.read_text())
+
+    def test_today_downloaded_yesterday_built(self):
+        for age, due in [(25, 5), (4, -1), (12, 0)]:
+            self.metadata(age=age, due=due)
+            self.guard(ok=False)
+            self.guard(ok=False, GITHUB_REF="refs/tags/v1.0.0")
+            self.guard(ok=False, GITHUB_REF="refs/pull/1/merge", GITHUB_EVENT_NAME="pull_request")
+            verdict = self.guard(GITHUB_REF="refs/heads/dev")
+            self.assertFalse(verdict.get("valid-until"))
+            self.assertIn("STALE", self.summary.read_text())
+
+    def test_missing_corrupt_future_and_inconsistent_metadata(self):
+        self.metadata().unlink()
+        self.guard(ok=False)
+        for text in ["{", "{}", "[]", '{"UpdatedAt":false}', '{"UpdatedAt":"2026-01-01"}']:
+            self.metadata().write_text(text)
+            self.guard(ok=False)
+        self.metadata(age=-1)
+        self.guard(ok=False, GITHUB_REF="refs/heads/dev")
+        self.metadata(age=1, due=-2)
+        self.guard(ok=False)
+
+    def test_metadata_alone_is_not_a_database(self):
+        (self.metadata().parent / "trivy.db").unlink()
+        self.guard(ok=False)
+
+    def test_java_when_required_or_present(self):
+        self.guard(ok=False, JAVA_DB="true")
+        self.metadata("java-db", age=25)
+        self.guard(ok=False)
+        self.metadata("java-db", due=1)
+        self.assertEqual(int(self.guard(JAVA_DB="true")["valid-until"]), NOW.timestamp() + 3600)
+
+    def test_publish_checks_expiry_and_exact_files(self):
+        file = self.root / "trivy-artifacts/apk/app.apk"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"signed")
+        verdict = self.guard()
+        params = dict(VALID_UNTIL=verdict["valid-until"], DIGEST=verdict["digest"],
+                      PACKAGE_DIRS=str(file.parent))
+        self.guard("publish", **params)
+        self.guard("publish", ok=False, **{**params, "VALID_UNTIL": "0"})
+        self.guard("publish", ok=False, **{**params, "DIGEST": ""})
+        file.write_bytes(b"changed")
+        self.guard("publish", ok=False, **params)
+        file.unlink()
+        self.guard("publish", ok=False, **params)
+
+    def test_archive_safety(self):
+        src = self.root / "trivy-artifacts/xpi"
+        src.mkdir(parents=True)
+        self.guard("prepare", ok=False)
+        for invalid in ["../escape", "/absolute", "a/../escape", "a\\b"]:
+            with zipfile.ZipFile(src / "addon.xpi", "w") as archive:
+                archive.writestr(invalid, b"unsafe")
+            self.guard("prepare", ok=False)
+        with zipfile.ZipFile(src / "addon.xpi", "w") as archive:
+            archive.writestr("manifest.json", b"{}")
+        self.guard("prepare")
+        self.assertEqual((self.root / "trivy-targets/archives/xpi/manifest.json").read_bytes(), b"{}")
+        (src / "extra.xpi").write_bytes(b"")
+        self.guard("prepare", ok=False)
