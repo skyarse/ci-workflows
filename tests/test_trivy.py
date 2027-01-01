@@ -131,3 +131,22 @@ class TrivyWorkflows(unittest.TestCase):
             for gate in ("gate-archives", "secrets-archives"):
                 self.assertEqual(steps[by_id[gate]]["with"]["exit-code"], "1")
                 self.assertIn(f"steps.{gate}.outcome == 'failure'", steps[-1]["if"])
+
+
+    def test_android_dependencies_from_the_build_are_required(self):
+        import yaml
+        steps = yaml.safe_load(Path(".github/workflows/trivy.yml").read_text())["jobs"]["scan"]["steps"]
+        step = next(s for s in steps if s.get("id") == "android-dependencies")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "trivy-artifacts/apk/gradle.lockfile")
+            dst = Path(tmp, "trivy-targets/archives/android/gradle.lockfile")
+            src.parent.mkdir(parents=True)
+            for value in (None, "", "group:artifact:1.0=debugRuntimeClasspath",
+                          "group:artifact:1.0=releaseRuntimeClasspath"):
+                if value is not None:
+                    src.write_text(value)
+                result = subprocess.run(["bash", "-e", "-c", step["run"]],
+                                        env={**os.environ, "RUNNER_TEMP": tmp,
+                                             "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary"))})
+                self.assertEqual(result.returncode == 0, bool(value and "release" in value))
+            self.assertEqual(src.read_bytes(), dst.read_bytes())

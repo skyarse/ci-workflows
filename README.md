@@ -66,7 +66,7 @@ jobs:
 
 ### `trivy.yml`
 
-Use `source-sha` for a scheduled snapshot. Supply one final package of each requested type through `appimage-artifact`, `flatpak-artifact`, `apk-artifact` or `xpi-artifact`. APK scans also require the Java index. Weekly audits accept `scan-apk` and `scan-xpi`.
+Use `source-sha` for a scheduled snapshot. Supply one final package of each requested type through `appimage-artifact`, `flatpak-artifact`, `apk-artifact` or `xpi-artifact`. APK scans require the Java index and a sibling `gradle.lockfile` generated for `releaseRuntimeClasspath` during assembly. Trivy uses these versions to identify libraries compiled into Android bytecode. Weekly audits accept `scan-apk` and `scan-xpi`.
 
 Each job fetches fresh data and reports its timestamps in UTC. Data must be younger than 24 hours and within the provider's update window. A stale database produces a warning on ordinary `dev` builds and no publication deadline. Other scans fail on stale data. Missing or invalid data fails the scan.
 

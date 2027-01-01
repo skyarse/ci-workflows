@@ -15,7 +15,7 @@ on:
         type: string
         default: ''
       apk-artifact:
-        description: Artifact containing the final Android APK
+        description: Artifact containing the final Android APK and its release runtime gradle.lockfile
         type: string
         default: ''
       xpi-artifact:
@@ -145,6 +145,19 @@ jobs:
         with:
           name: ${{ inputs.apk-artifact }}
           path: ${{ runner.temp }}/trivy-artifacts/apk
+
+      - name: Include exact Android release dependencies in the Trivy scan
+        id: android-dependencies
+        if: inputs.apk-artifact != ''
+        run: |
+          set -euo pipefail
+          lock="$RUNNER_TEMP/trivy-artifacts/apk/gradle.lockfile"
+          target="$RUNNER_TEMP/trivy-targets/archives/android"
+          test -f "$lock" && test ! -L "$lock" || exit 1
+          count=$(grep -Ec '^[^#=:]+:[^=:]+:[^=]+=releaseRuntimeClasspath$' "$lock")
+          test "$count" -gt 0
+          install -Dm644 "$lock" "$target/gradle.lockfile"
+          echo "Android release dependencies submitted to Trivy — $count" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download browser extension
         if: inputs.xpi-artifact != ''
