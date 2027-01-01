@@ -78,15 +78,21 @@ jobs:
 
       - name: Prepare scan workspace and waiver config
         id: prep
+        env:
+          SARIF_CATEGORY: ${{ inputs.sarif-category }}
         run: |
           set -euo pipefail
+          if [[ "$SARIF_CATEGORY" == *$'\n'* || "$SARIF_CATEGORY" == *$'\r'* ]]; then
+            echo "SARIF category must be a single line" >&2
+            exit 1
+          fi
           mkdir -p "${RUNNER_TEMP}/trivy-sarif" "${RUNNER_TEMP}/trivy-targets"
           ignorefile=""
           if [[ -f .trivyignore.yaml ]]; then
             ignorefile=".trivyignore.yaml"
           fi
           echo "ignorefile=$ignorefile" >> "$GITHUB_OUTPUT"
-          echo "sarif-artifact=trivy-sarif-${{ inputs.sarif-category }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "sarif-artifact=trivy-sarif-${SARIF_CATEGORY}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - name: Download AppImage artifact
         if: inputs.appimage-artifact != ''
