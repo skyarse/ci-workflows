@@ -62,7 +62,7 @@ class BranchSync(unittest.TestCase):
         self.assertEqual(self.git("--git-dir=origin.git", "rev-parse", "dev"),
                          self.git("rev-parse", "main"))
 
-    def test_conflict_reuses_one_pr_and_preserves_dev(self):
+    def make_conflict(self):
         self.git("checkout", "-b", "dev")
         for branch in ("dev", "main"):
             self.git("checkout", branch)
@@ -70,6 +70,24 @@ class BranchSync(unittest.TestCase):
             self.git("add", "main")
             self.commit(branch + "-only")
             self.git("push", "origin", branch)
+
+    def test_cannot_create_pr_keeps_conflict_visible(self):
+        self.make_conflict()
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.sync("""
+            gh() {
+                if [[ "$1 $2" == 'pr list' ]]; then return 0; fi
+                return 1
+            }
+            """)
+        self.assertIn(b"::error::", error.exception.stdout)
+        self.assertIn(b"/owner/repo/compare/dev...sync/main-to-dev?expand=1", error.exception.stdout)
+        self.assertEqual(self.git("--git-dir=origin.git", "show", "dev:main"), "dev-change")
+        self.assertEqual(self.git("--git-dir=origin.git", "rev-parse", "sync/main-to-dev"),
+                         self.git("rev-parse", "main"))
+
+    def test_conflict_reuses_one_pr_and_preserves_dev(self):
+        self.make_conflict()
         stub = """
         gh() {
             case "$1 $2" in
