@@ -86,9 +86,13 @@ jobs:
             gh pr edit "$existing_pr" --body "$body"
             echo "Updated existing sync PR #$existing_pr."
           else
-            gh pr create \
+            if ! gh pr create \
               --base "$TARGET_BRANCH" \
               --head "$SYNC_BRANCH" \
               --title "Sync $SOURCE_BRANCH into $TARGET_BRANCH" \
-              --body "$body"
+              --body "$body"; then
+              compare="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/compare/$TARGET_BRANCH...$SYNC_BRANCH?expand=1"
+              echo "::error::Sync incomplete. Open the conflict PR manually at $compare"
+              exit 1
+            fi
           fi
