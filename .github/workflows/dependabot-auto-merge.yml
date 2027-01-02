@@ -11,14 +11,15 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  statuses: read
+permissions: {}
 
 jobs:
   auto-merge:
+    permissions: # Merge verified updates and check required statuses.
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
     if: >-
       github.event_name == 'pull_request_target' &&
       github.actor == 'dependabot[bot]' &&
