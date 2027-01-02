@@ -8,6 +8,14 @@ on:
         required: false
         type: string
         default: ''
+      scan-apk:
+        description: Scan the Android package from the release
+        type: boolean
+        default: false
+      scan-xpi:
+        description: Scan signed Firefox extensions when published
+        type: boolean
+        default: false
       scan-appimage:
         description: Download and scan the latest release AppImage asset
         required: false
@@ -55,12 +63,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
+          SCAN_APK: ${{ inputs.scan-apk }}
+          SCAN_XPI: ${{ inputs.scan-xpi }}
           SCAN_APPIMAGE: ${{ inputs.scan-appimage }}
           SCAN_FLATPAK: ${{ inputs.scan-flatpak }}
         run: |
           set -euo pipefail
           work="${RUNNER_TEMP}/trivy-scheduled"
-          mkdir -p "$work/repo" "$work/assets" "${RUNNER_TEMP}/trivy-sarif" "${RUNNER_TEMP}/trivy-cache"
+          mkdir -p "$work/repo" "$work/assets" "${RUNNER_TEMP}/trivy-sarif"
 
           tag="$INPUT_TAG"
           if [[ -z "$tag" ]]; then
@@ -118,6 +128,22 @@ jobs:
             has_flatpak="true"
           fi
 
+          has_apk=false
+          has_xpi=false
+          if [[ "$tag" != HEAD && "$SCAN_APK" == true ]]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' \
+              --dir "$RUNNER_TEMP/trivy-artifacts/apk"
+            has_apk=true
+          fi
+          if [[ "$tag" != HEAD && "$SCAN_XPI" == true ]]; then
+            assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if grep -qE '\.xpi$' <<< "$assets"; then
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.xpi' \
+                --dir "$RUNNER_TEMP/trivy-artifacts/xpi"
+              has_xpi=true
+            fi
+          fi
+
           ignorefile=""
           if [[ -f .trivyignore.yaml ]]; then
             ignorefile=".trivyignore.yaml"
@@ -127,10 +153,19 @@ jobs:
             echo "tag=$tag"
             echo "repo-target=$repo_target"
             echo "has-appimage=$has_appimage"
+            echo "has-apk=$has_apk"
+            echo "has-xpi=$has_xpi"
             echo "has-flatpak=$has_flatpak"
             echo "ignorefile=$ignorefile"
             echo "sarif-artifact=trivy-scheduled-sarif-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare packages and download fresh Trivy databases
+        id: databases
+        uses: skyarse/ci-workflows/.github/actions/trivy@26a9c30736881ff4f09cf05aaeb5c70ab10b9927
+        with:
+          phase: prepare
+          java-db: ${{ steps.prep.outputs.has-apk == 'true' }}
 
       - name: Trivy full SARIF scan (repository)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -144,6 +179,8 @@ jobs:
           format: sarif
           output: ${{ runner.temp }}/trivy-sarif/repository.sarif
           exit-code: '0'
+          skip-setup-trivy: true
+          cache: false
           cache-dir: ${{ runner.temp }}/trivy-cache
 
       - name: Trivy blocking gate (repository)
@@ -283,6 +320,57 @@ jobs:
           cache: false
           cache-dir: ${{ runner.temp }}/trivy-cache
 
+      - name: Trivy full SARIF scan (archives)
+        if: steps.prep.outputs.has-apk == 'true' || steps.prep.outputs.has-xpi == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ runner.temp }}/trivy-targets/archives
+          scanners: vuln,misconfig,secret
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: sarif
+          output: ${{ runner.temp }}/trivy-sarif/archives.sarif
+          exit-code: '0'
+          skip-setup-trivy: true
+          cache: false
+          cache-dir: ${{ runner.temp }}/trivy-cache
+
+      - name: Trivy blocking gate (archives)
+        id: gate-archives
+        if: steps.prep.outputs.has-apk == 'true' || steps.prep.outputs.has-xpi == 'true'
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ runner.temp }}/trivy-targets/archives
+          scanners: vuln,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: ${{ steps.prep.outputs.ignorefile }}
+          format: table
+          exit-code: '1'
+          skip-setup-trivy: true
+          cache: false
+          cache-dir: ${{ runner.temp }}/trivy-cache
+
+      - name: Trivy secret gate (archives)
+        id: secrets-archives
+        if: steps.prep.outputs.has-apk == 'true' || steps.prep.outputs.has-xpi == 'true'
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ runner.temp }}/trivy-targets/archives
+          scanners: secret
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          trivyignores: ${{ steps.prep.outputs.ignorefile }}
+          format: table
+          exit-code: '1'
+          skip-setup-trivy: true
+          cache: false
+          cache-dir: ${{ runner.temp }}/trivy-cache
+
       - name: Trivy full SARIF scan (image)
         if: inputs.image-ref != ''
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -348,7 +436,9 @@ jobs:
           SECRETS_APPIMAGE: ${{ steps.secrets-appimage.outcome }}
           GATE_FLATPAK: ${{ steps.gate-flatpak.outcome }}
           SECRETS_FLATPAK: ${{ steps.secrets-flatpak.outcome }}
+          GATE_ARCHIVES: ${{ steps.gate-archives.outcome }}
           GATE_IMAGE: ${{ steps.gate-image.outcome }}
+          SECRETS_ARCHIVES: ${{ steps.secrets-archives.outcome }}
           SECRETS_IMAGE: ${{ steps.secrets-image.outcome }}
         run: |
           python3 - <<'PY'
@@ -362,6 +452,7 @@ jobs:
               "repository": (os.environ.get("GATE_REPO", ""), os.environ.get("SECRETS_REPO", "")),
               "appimage": (os.environ.get("GATE_APPIMAGE", ""), os.environ.get("SECRETS_APPIMAGE", "")),
               "flatpak": (os.environ.get("GATE_FLATPAK", ""), os.environ.get("SECRETS_FLATPAK", "")),
+              "archives": (os.environ.get("GATE_ARCHIVES", ""), os.environ.get("SECRETS_ARCHIVES", "")),
               "image": (os.environ.get("GATE_IMAGE", ""), os.environ.get("SECRETS_IMAGE", "")),
           }
 
@@ -463,6 +554,14 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Check Trivy database timestamps and record scanned files
+        id: freshness
+        if: always() && steps.databases.outcome == 'success'
+        uses: skyarse/ci-workflows/.github/actions/trivy@26a9c30736881ff4f09cf05aaeb5c70ab10b9927
+        with:
+          phase: verify
+          java-db: ${{ steps.prep.outputs.has-apk == 'true' }}
+
       - name: Fail if blocking gate found actionable issues
         if: >
           steps.gate-repo.outcome == 'failure' ||
@@ -471,7 +570,9 @@ jobs:
           steps.secrets-appimage.outcome == 'failure' ||
           steps.gate-flatpak.outcome == 'failure' ||
           steps.secrets-flatpak.outcome == 'failure' ||
+          steps.gate-archives.outcome == 'failure' ||
           steps.gate-image.outcome == 'failure' ||
+          steps.secrets-archives.outcome == 'failure' ||
           steps.secrets-image.outcome == 'failure'
         run: |
           echo "Scheduled Trivy audit found actionable fixed HIGH/CRITICAL findings or secrets." >&2
@@ -495,7 +596,7 @@ jobs:
       - name: Check available SARIF files
         id: files
         run: |
-          for target in repository appimage flatpak image; do
+          for target in repository appimage flatpak archives image; do
             if [[ -f "${RUNNER_TEMP}/trivy-sarif/${target}.sarif" ]]; then
               echo "${target}=true" >> "$GITHUB_OUTPUT"
             else
@@ -523,6 +624,13 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/trivy-sarif/flatpak.sarif
           category: trivy-scheduled-flatpak
+
+      - name: Upload archives SARIF
+        if: steps.files.outputs.archives == 'true'
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/trivy-sarif/archives.sarif
+          category: trivy-scheduled-archives
 
       - name: Upload image SARIF
         if: steps.files.outputs.image == 'true'
