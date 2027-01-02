@@ -7,6 +7,8 @@ from pathlib import Path
 import stat
 import zipfile
 
+WARN_AGE = timedelta(hours=72)
+MAX_AGE = timedelta(days=7)
 TEMP = Path(os.environ["RUNNER_TEMP"])
 FORMATS = {"appimage": ".AppImage", "flatpak": ".flatpak", "apk": ".apk", "xpi": ".xpi"}
 
@@ -70,37 +72,62 @@ def utc(value):
     return parsed.astimezone(timezone.utc)
 
 
+def database_status(updated, due, now):
+    require(updated <= now and updated < due, "Invalid database timestamps")
+    age = now - updated
+    if age >= MAX_AGE:
+        return "EXPIRED"
+    if age >= WARN_AGE:
+        return "WARNING"
+    return "FRESH"
+
+
+def databases():
+    yield "db"
+    if os.environ.get("JAVA_DB") == "true" or (TEMP / "trivy-cache/java-db").exists():
+        yield "java-db"
+
+
+def metadata(db):
+    folder = TEMP / "trivy-cache" / db
+    data = folder / ("trivy.db" if db == "db" else "trivy-java.db")
+    require(data.is_file() and not data.is_symlink() and data.stat().st_size > 0,
+            f"Missing or invalid {db} database")
+    meta = json.loads((folder / "metadata.json").read_text())
+    return utc(meta["UpdatedAt"]), utc(meta["NextUpdate"])
+
+
 def verify(now):
-    cache = TEMP / "trivy-cache"
-    databases = ["db"]
-    if os.environ.get("JAVA_DB") == "true" or (cache / "java-db").exists():
-        databases.append("java-db")
     write("GITHUB_STEP_SUMMARY", "### Trivy databases (UTC)\n\n"
           "| Database | Updated | Next update | Age | Status |\n|---|---|---|---|---|")
-    deadlines = []
-    for db in databases:
-        name = "trivy.db" if db == "db" else "trivy-java.db"
-        require((cache / db / name).stat().st_size > 0, f"Empty {db} database")
-        meta = json.loads((cache / db / "metadata.json").read_text())
-        updated, due = utc(meta["UpdatedAt"]), utc(meta["NextUpdate"])
-        require(updated <= now and updated < due, f"Invalid {db} timestamps")
+    timestamps = []
+    for db in databases():
+        updated, due = metadata(db)
+        status = database_status(updated, due, now)
+        timestamps.append(updated)
         age = (now - updated).total_seconds() / 3600
-        deadline = min(due, updated + timedelta(hours=24))
-        status = "FRESH" if now < deadline else "STALE"
-        deadlines.append(deadline)
+        if status != "FRESH":
+            print(f"::warning::Trivy {db} is {age:.2f} hours old ({status}). "
+                  "Publication stops at 168 hours.")
         row = f"| {db} | {updated:%F %T} | {due:%F %T} | {age:.2f} h | {status} |"
         print(row)
         write("GITHUB_STEP_SUMMARY", row)
-    if min(deadlines) <= now:
+    oldest = min(timestamps)
+    deadline = oldest + MAX_AGE
+    if deadline <= now:
         if (os.environ["GITHUB_REF"] == "refs/heads/dev"
                 and os.environ["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch")):
             print("::warning::Stale Trivy data. Development build only. Publication blocked.")
             return
-        raise ValueError("Trivy database expired or at least 24 hours old. Rescan before release.")
+        raise ValueError("Trivy database is at least 168 hours old. Rescan before release.")
+    cutoff = os.environ.get("RECHECK_AFTER", "")
+    if cutoff:
+        require(oldest > utc(cutoff) and now - oldest < WARN_AGE,
+                "Recovery needs fresh data newer than the release")
     packages = [path for _, path in files()]
     if packages:
         write("GITHUB_OUTPUT", "digest=" + fingerprint(packages))
-    write("GITHUB_OUTPUT", f"valid-until={int(min(deadlines).timestamp())}")
+    write("GITHUB_OUTPUT", f"valid-until={int(deadline.timestamp())}")
 
 
 def publish(now):
@@ -112,6 +139,9 @@ def publish(now):
     deadline = os.environ.get("VALID_UNTIL", "")
     require(deadline.isdecimal() and now.timestamp() < int(deadline),
             "No current Trivy scan. Run the security job again before publishing.")
+    age = MAX_AGE.total_seconds() - (int(deadline) - now.timestamp())
+    if age >= WARN_AGE.total_seconds():
+        print(f"::warning::Oldest Trivy database at publication is {age / 3600:.2f} hours old.")
 
 
 if __name__ == "__main__":
@@ -121,7 +151,7 @@ if __name__ == "__main__":
             unpack()
         else:
             {"verify": verify, "publish": publish}[phase](datetime.now(timezone.utc))
-    except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile) as exc:
+    except (ValueError, KeyError, TypeError, OSError, OverflowError, zipfile.BadZipFile) as exc:
         print(f"::error::Trivy validation failed: {exc}")
         write("GITHUB_STEP_SUMMARY", "**Trivy validation failed.** Check the database and package logs.")
         raise SystemExit(1) from None

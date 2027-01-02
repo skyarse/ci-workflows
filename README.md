@@ -68,7 +68,15 @@ jobs:
 
 Use `source-sha` for a scheduled snapshot. Supply one final package of each requested type through `appimage-artifact`, `flatpak-artifact`, `apk-artifact` or `xpi-artifact`. APK scans require the Java index and a sibling `gradle.lockfile` generated for `releaseRuntimeClasspath` during assembly. Trivy uses these versions to identify libraries compiled into Android bytecode. Weekly audits accept `scan-apk` and `scan-xpi`.
 
-Each job fetches fresh data and reports its timestamps in UTC. Data must be younger than 24 hours and within the provider's update window. A stale database produces a warning on ordinary `dev` builds and no publication deadline. Other scans fail on stale data. Missing or invalid data fails the scan.
+Each scan downloads the latest databases into an empty cache. The Actions summary reports each database in UTC. Age starts at `UpdatedAt`. Passing `NextUpdate` signals a refresh is due. Downloading the same version does not reset its age.
+
+| Database age | Passing scan |
+|---|---|
+| Under 72 hours | Publication allowed |
+| 72 hours to under 7 days | Actions warning, publication allowed |
+| 7 days or more | Blocked. Only ordinary non-publishing dev builds may continue with a warning and no publication deadline. |
+
+The oldest required database determines the deadline. Missing or invalid databases and failed scans always block publication.
 
 Require the security job to succeed. Before uploading, use `.github/actions/trivy` at the same pinned revision with `phase: publish`, the scan's `valid-until` and `digest` outputs, and one final directory per line in `package-dirs`. Rerun the scan if the deadline passes or a package changes.
 
@@ -92,6 +100,10 @@ Rerun the failed job in the same workflow run to resume its draft. The action ch
 
 ### `trivy-scheduled.yml`
 
+Grant the caller job `actions: read` to locate build artifacts. Weekly and manual audits keep their normal target. Set `recovery: true` only for the additional daily schedule. Recovery covers all published versions since the last successful batch, including intermediate versions. It starts at the last database build before the December 2026 outage. Each batch checks up to ten releases in order, one at a time, once every required database is newer than the release and under 72 hours old. Pending versions wait until the next run. Failed batches never advance the checkpoint. Expired checkpoints cause another scan.
+
+Recovery writes per-version SARIF artifacts and a completion receipt without publishing packages or changing releases. Only receipts from successful scheduled runs of `.github/workflows/trivy-scheduled.yml` on main are accepted. Android dependency checks require a build artifact with a byte-identical APK and its runtime lockfile. Missing evidence is reported as incomplete coverage.
+
 ```yaml
 name: Trivy Scheduled Audit
 on:
@@ -106,6 +118,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   issues: write
   security-events: write
 
