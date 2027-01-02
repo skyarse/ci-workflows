@@ -84,6 +84,12 @@ security:
     appimage-artifact: my-appimage
 ```
 
+### `.github/actions/publish-release`
+
+WorkStash and Planlet use this action in a serialized `main` release job with `contents: write`. Download the tested artifacts into `dist/`, run the Trivy publication check there, and pass the same `valid-until` and `digest` along with the tested `target-sha`, `tag` and `version`. WorkStash uses the default mode. Planlet uses `weekly` for generated notes or `manual` to prefer `docs/releases/next.md` from the tested revision.
+
+Rerun the failed job in the same workflow run to resume its draft. The action checks the existing assets before uploading missing files and verifies every public download after publication. If the scan expired, rerun security first. Inspect conflicts or unverifiable draft assets manually. The action never replaces or deletes them.
+
 ### `trivy-scheduled.yml`
 
 ```yaml

@@ -1,0 +1,35 @@
+name: Publish scanned release
+description: Publish WorkStash or Planlet from dist and verify the public downloads.
+inputs:
+  target-sha:
+    description: Full commit SHA of the tested snapshot
+    required: true
+  version:
+    description: Package version without the v prefix
+    required: true
+  tag:
+    description: Release tag for the tested packages
+    required: true
+  mode:
+    description: auto for WorkStash, weekly or manual for Planlet
+    default: auto
+  valid-until:
+    description: Trivy publication deadline as Unix time
+    required: true
+  digest:
+    description: Fingerprint of the packages checked by Trivy
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Resume or publish the verified release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TARGET_SHA: ${{ inputs.target-sha }}
+        RELEASE_TAG: ${{ inputs.tag }}
+        RELEASE_VERSION: ${{ inputs.version }}
+        RELEASE_MODE: ${{ inputs.mode }}
+        VALID_UNTIL: ${{ inputs.valid-until }}
+        SCAN_DIGEST: ${{ inputs.digest }}
+      run: python3 -I "$GITHUB_ACTION_PATH/publish.py"
