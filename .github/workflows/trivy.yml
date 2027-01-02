@@ -58,6 +58,8 @@ on:
         type: string
         default: trivy
 
+permissions: {}
+
 jobs:
   scan:
     runs-on: ubuntu-26.04

@@ -34,7 +34,8 @@ class WorkflowInputs(unittest.TestCase):
                     self.assertFalse(output.exists())
 
     def test_writes_are_scoped_to_the_jobs_that_need_them(self):
-        for name in ("dependabot-auto-merge", "audit", "sync"):
+        for name in ("dependabot-auto-merge", "audit", "sync",
+                     "sync-main-to-dev", "trivy", "trivy-scheduled"):
             with self.subTest(name=name):
                 config = workflow(name)
                 self.assertEqual(config["permissions"], {})

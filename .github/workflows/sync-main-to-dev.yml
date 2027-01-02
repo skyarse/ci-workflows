@@ -14,6 +14,8 @@ on:
         type: string
         default: dev
 
+permissions: {}
+
 jobs:
   sync:
     runs-on: ubuntu-26.04
@@ -30,10 +32,16 @@ jobs:
         with:
           ref: refs/heads/${{ inputs.source-branch }}
           fetch-depth: 0
-          token: ${{ github.token }}
+          persist-credentials: false
 
       - name: Merge source branch into target branch
         env:
+          # Use the step token for GitHub HTTPS operations, including child scripts.
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ''
+          GIT_CONFIG_KEY_1: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_1: '!gh auth git-credential'
           GH_TOKEN: ${{ github.token }}
           SOURCE_BRANCH: ${{ inputs.source-branch }}
           TARGET_BRANCH: ${{ inputs.target-branch }}

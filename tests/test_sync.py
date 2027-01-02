@@ -13,6 +13,7 @@ class BranchSync(unittest.TestCase):
         path = Path(".github/workflows/sync-main-to-dev.yml")
         steps = yaml.safe_load(path.read_text())["jobs"]["sync"]["steps"]
         self.assertIn("inputs.source-branch", steps[0]["with"]["ref"])
+        self.assertIs(steps[0]["with"]["persist-credentials"], False)
         self.script = steps[-1]["run"]
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
