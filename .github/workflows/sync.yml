@@ -5,10 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   sync:
+    permissions: # Sync dev or open a pull request on conflicts.
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/sync-main-to-dev.yml
