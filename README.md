@@ -8,7 +8,7 @@ Shared GitHub Actions reusable workflows for `skyarse` repositories, standardize
 | :--- | :--- |
 | `.github/workflows/trivy.yml` | Read-only Trivy scan (repo, AppImage, Flatpak, APK, XPI or Docker image) with unwaived SARIF upload in a separate job and blocking gate on fixed `HIGH`/`CRITICAL` findings (respecting `.trivyignore.yaml`) plus secrets. |
 | `.github/workflows/trivy-scheduled.yml` | Weekly/manual audit of the repository and latest published release artifacts (AppImage/Flatpak/image), waiver hygiene check for `.trivyignore.yaml`, SARIF upload, and tracking issue management when Issues are enabled. Disabling Issues leaves the security gate and reports active. |
-| `.github/workflows/dependabot-auto-merge.yml` | Merges verified patch and minor Dependabot updates after CI and Trivy pass (`pull_request_target`, no PR code checkout). |
+| `.github/workflows/dependabot-auto-merge.yml` | Merges verified patch and minor Dependabot updates after CI and Trivy pass (`pull_request`, separate read-only review and merge jobs). |
 | `.github/workflows/sync-main-to-dev.yml` | Creates a missing `dev` from `main`, merges regular updates and opens or updates a single `sync/main-to-dev` PR when conflicts occur. |
 
 ## Usage
@@ -26,25 +26,33 @@ Callers must declare the required `permissions:` explicitly.
 ```yaml
 name: Dependabot Auto-Merge
 on:
-  pull_request_target:
+  pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  statuses: read
+permissions: {}
 
 jobs:
   auto-merge:
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
     uses: skyarse/ci-workflows/.github/workflows/dependabot-auto-merge.yml@<sha>
     with:
       required-checks: "tests,security / scan"
 ```
 
+When migrating from `pull_request_target`, check the repository's Actions event policy first. If it restricts this file, allow `pull_request` alongside the previous event for this workflow path before opening the migration PR. Keep `workflow_call` enabled in the shared repository. Update the caller event and the pinned revision together. Once the default branch uses the new trigger, remove the old event from the policy.
+
+The read-only job verifies that Dependabot opened the PR and sent the event, checks the signed commit and update group, then waits for CI. A group can contain several dependency updates in one commit. PRs with extra commits require manual review.
+
+Only the approved head SHA passes to the merge job. It checks the current PR and results again and asks GitHub to merge that exact revision. Neither job checks out the PR or executes its code.
+
 A successful auto-merge calls the shared sync workflow directly to bring `main` into `dev`. GitHub does not start a push workflow for merges made with `GITHUB_TOKEN`. Keep the separate push trigger for other changes to `main`. Both paths use the same synchronization queue.
 
-Use the exact job names from the PR checks. Restrict the Actions policy for `pull_request_target` to this caller file. Keep required checks enabled on `main`. A failed, missing or skipped required check leaves the PR open. The merge job records a notice and the original build or security failure remains visible. Each Cargo update in a group must stay within the same compatible version range. Changes between 0.x minor versions and updates to 0.0.x require manual review.
+Use the exact job names from the PR checks. Keep required checks enabled on `main`. A failed, missing or skipped required check leaves the PR open. The workflow records a notice and the original build or security failure remains visible. Each Cargo update in a group must stay within the same compatible version range. Changes between 0.x minor versions and updates to 0.0.x require manual review.
 
 ### `sync-main-to-dev.yml`
 

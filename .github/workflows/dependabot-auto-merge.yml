@@ -1,7 +1,7 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
   workflow_call:
@@ -14,15 +14,20 @@ on:
 permissions: {}
 
 jobs:
-  auto-merge:
-    permissions: # Merge verified updates and check required statuses.
-      contents: write
-      pull-requests: write
-      checks: read
-      statuses: read
+  verify:
+    name: Verify the dependency update
+    permissions:
+      contents: read
+      pull-requests: read # Read the signed update and current PR.
+      checks: read # Inspect build and security checks.
+      statuses: read # Include commit statuses in the decision.
+    # Dependabot must open the PR and send the event. fetch-metadata verifies
+    # only the first commit, so additional commits require manual review.
     if: >-
-      github.event_name == 'pull_request_target' &&
-      github.actor == 'dependabot[bot]' &&
+      github.event_name == 'pull_request' &&
+      github.event.sender.id == 49699333 &&
+      github.event.pull_request.commits == 1 &&
+      github.event.pull_request.user.id == 49699333 &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'dependabot/') &&
@@ -30,29 +35,27 @@ jobs:
       !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 35
+    env:
+      WAIT_SECONDS: '1800'
     outputs:
-      merged: ${{ steps.merge.outputs.merged }}
+      head: ${{ steps.checks.outputs.head }}
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
-      - name: Merge verified patch and minor updates
-        id: merge
+      - name: Check every member of the update group
+        id: policy
         if: >-
           steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:
-          GH_TOKEN: ${{ github.token }}
           DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
           ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REQUIRED: ${{ inputs.required-checks || 'validate,security / scan' }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, re, subprocess, sys, time
+          import json, os, re, sys
 
           def leave_open(reason):
               print(f"::notice::{reason}. Leaving the pull request open.")
@@ -70,7 +73,7 @@ jobs:
           if not ecosystem or not isinstance(dependencies, list) or not dependencies:
               leave_open('Missing dependency metadata')
           for dep in dependencies:
-              if (dep.get('packageEcosystem') != ecosystem or dep.get('updateType') not in
+              if (not isinstance(dep, dict) or dep.get('packageEcosystem') != ecosystem or dep.get('updateType') not in
                       ('version-update:semver-patch', 'version-update:semver-minor')):
                   leave_open('Manual dependency review required')
               if ecosystem.lower() == 'cargo':
@@ -80,28 +83,58 @@ jobs:
                           (old[0] == 0 and (old[1] != new[1] or old[1] == 0))):
                       leave_open('Cargo versions are outside the compatible range')
 
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print('eligible=true', file=output)
+          PY
+
+      - name: Wait for the build and security checks
+        id: checks
+        if: steps.policy.outputs.eligible == 'true'
+        env: &review-context
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REQUIRED: ${{ inputs.required-checks || 'validate,security / scan' }}
+        run: &review-pr |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time
+
+          def leave_open(reason):
+              print(f"::notice::{reason}. Leaving the pull request open.")
+              sys.exit(0)
+
           required = {name.strip() for name in os.environ['REQUIRED'].split(',')}
           if ('' in required or not any(not name.endswith(' / scan') for name in required)
                   or not any(name.endswith(' / scan') for name in required)):
               sys.exit('Build and Trivy checks must be configured')
-          deadline = time.monotonic() + 1800
+          # Pending jobs in this run depend on us. Never exclude other runs by job name.
+          repo = os.environ['GITHUB_REPOSITORY']
+          own_run = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/"
+          deadline = time.monotonic() + int(os.environ.get('WAIT_SECONDS', '0'))
           while True:
               pr = json.loads(subprocess.check_output([
                   'gh', 'pr', 'view', os.environ['PR_URL'], '--json',
-                  'state,isDraft,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup'
+                  'state,isDraft,baseRefName,headRefOid,headRefName,isCrossRepository,'
+                  'mergeable,mergeStateStatus,statusCheckRollup'
               ]))
               if (pr['state'] != 'OPEN' or pr['isDraft'] or pr['baseRefName'] != 'main'
+                      or pr['isCrossRepository'] or pr['headRefName'] != os.environ['HEAD_REF']
                       or pr['headRefOid'] != os.environ['HEAD_SHA']):
                   leave_open('Pull request changed')
               jobs = [job for job in pr['statusCheckRollup']
-                      if job.get('name') not in ('auto-merge', 'auto-merge / auto-merge')]
-              passed = {job['name'] for job in jobs if job.get('conclusion') == 'SUCCESS'}
+                      if not (job.get('detailsUrl') or '').startswith(own_run)]
+              passed = {job['name'] for job in jobs
+                        if job.get('status') == 'COMPLETED' and job.get('conclusion') == 'SUCCESS'}
               for job in jobs:
                   result = job.get('conclusion') or job.get('state')
                   if result in ('FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STALE'):
                       leave_open('A check did not pass')
                   if job.get('name') in required and result in ('SKIPPED', 'NEUTRAL'):
                       leave_open('A required check was skipped or neutral')
+                  if job.get('status') == 'COMPLETED' and result not in ('SUCCESS', 'SKIPPED', 'NEUTRAL'):
+                      leave_open('Unexpected check result')
               if pr['mergeable'] == 'CONFLICTING':
                   leave_open('Merge conflicts require manual review')
               pending = any(job.get('status') in ('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
@@ -113,19 +146,46 @@ jobs:
                   leave_open('Missing required checks or blocked merge')
               time.sleep(20)
 
-          subprocess.run([
-              'gh', 'pr', 'merge', os.environ['PR_URL'], '--squash', '--delete-branch',
-              '--match-head-commit', os.environ['HEAD_SHA'],
-          ], check=True)
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              print('merged=true', file=output)
+              print("head=" + os.environ['HEAD_SHA'], file=output)
           PY
+
+  auto-merge:
+    name: Merge the approved update
+    needs: verify
+    if: needs.verify.outputs.head == github.event.pull_request.head.sha
+    permissions:
+      contents: write # Merge and delete the approved update branch.
+      pull-requests: write # Merge this PR after the final check.
+      checks: read # Inspect build and security checks.
+      statuses: read # Include commit statuses in the decision.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - name: Recheck the current PR and results without waiting
+        id: checks
+        env: *review-context
+        run: *review-pr
+
+      - name: Merge the verified revision
+        id: merge
+        if: steps.checks.outputs.head == github.event.pull_request.head.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          echo "merged=true" >> "$GITHUB_OUTPUT"
 
   # A merge made with GITHUB_TOKEN does not trigger the usual push workflow.
   sync:
     needs: auto-merge
     if: needs.auto-merge.outputs.merged == 'true'
     permissions:
-      contents: write
-      pull-requests: write
+      contents: write # Bring dev up to date after a successful merge.
+      pull-requests: write # Open a sync PR on conflicts.
     uses: ./.github/workflows/sync-main-to-dev.yml
