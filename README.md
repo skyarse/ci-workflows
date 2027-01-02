@@ -44,7 +44,9 @@ jobs:
       required-checks: "tests,security / scan"
 ```
 
-Update the event and the pinned workflow revision together. The read-only job verifies that Dependabot opened the PR and sent the event, checks the signed commit and update group, then waits for CI. A group can contain several dependency updates in one commit. PRs with extra commits require manual review.
+When migrating from `pull_request_target`, check the repository's Actions event policy first. If it restricts this file, allow `pull_request` alongside the previous event for this workflow path before opening the migration PR. Keep `workflow_call` enabled in the shared repository. Update the caller event and the pinned revision together. Once the default branch uses the new trigger, remove the old event from the policy.
+
+The read-only job verifies that Dependabot opened the PR and sent the event, checks the signed commit and update group, then waits for CI. A group can contain several dependency updates in one commit. PRs with extra commits require manual review.
 
 Only the approved head SHA passes to the merge job. It checks the current PR and results again and asks GitHub to merge that exact revision. Neither job checks out the PR or executes its code.
 
