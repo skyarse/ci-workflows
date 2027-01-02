@@ -3,10 +3,12 @@ on:
   schedule:
     - cron: '0 9 * * 5'
   workflow_dispatch:
-permissions:
-  contents: read
-  security-events: write
-  issues: write
+permissions: {}
 jobs:
   audit:
+    permissions: # Report findings in Issues and upload scan results.
+      contents: read
+      actions: read
+      security-events: write
+      issues: write
     uses: ./.github/workflows/trivy-scheduled.yml
