@@ -87,3 +87,21 @@ class Recovery(unittest.TestCase):
                     evidence(b"signed", buf.getvalue())
             else:
                 self.assertEqual(evidence(b"signed", buf.getvalue()), data)
+
+    def test_schedule_does_not_skip_normal_scans_or_acknowledge_failed_batches(self):
+        import yaml
+        jobs = yaml.safe_load(Path(".github/workflows/trivy-scheduled.yml").read_text())["jobs"]
+        self.assertEqual(jobs["plan"]["if"], "inputs.recovery")
+        audit = jobs["audit"]
+        self.assertIn("!inputs.recovery", audit["if"])
+        self.assertIn("!cancelled()", audit["if"])
+        self.assertIn("needs.plan.outputs.cursor != ''", audit["if"])
+        self.assertEqual(audit["strategy"]["max-parallel"], 1)
+        self.assertFalse(audit["strategy"]["fail-fast"])
+        verify = next(s for s in audit["steps"] if s.get("id") == "freshness")
+        self.assertEqual(verify["with"]["recheck-after"], "${{ matrix.release.after }}")
+        checkpoint = jobs["checkpoint"]
+        self.assertEqual(set(checkpoint["needs"]), {"plan", "audit"})
+        self.assertIn("needs.audit.result == 'success'", checkpoint["if"])
+        self.assertIn("needs.plan.outputs.cursor", checkpoint["steps"][-1]["with"]["name"])
+        self.assertEqual(checkpoint["permissions"], {})

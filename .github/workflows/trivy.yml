@@ -174,7 +174,7 @@ jobs:
 
       - name: Prepare packages and download fresh Trivy databases
         id: databases
-        uses: skyarse/ci-workflows/.github/actions/trivy@26a9c30736881ff4f09cf05aaeb5c70ab10b9927
+        uses: skyarse/ci-workflows/.github/actions/trivy@299692f0c25af0ed2144d9fd69c822b185e3c038
         with:
           phase: prepare
           java-db: ${{ inputs.apk-artifact != '' }}
@@ -510,7 +510,7 @@ jobs:
       - name: Check Trivy database timestamps and record scanned files
         id: freshness
         if: always() && steps.databases.outcome == 'success'
-        uses: skyarse/ci-workflows/.github/actions/trivy@26a9c30736881ff4f09cf05aaeb5c70ab10b9927
+        uses: skyarse/ci-workflows/.github/actions/trivy@299692f0c25af0ed2144d9fd69c822b185e3c038
         with:
           phase: verify
           java-db: ${{ inputs.apk-artifact != '' }}
