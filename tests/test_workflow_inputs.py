@@ -42,12 +42,45 @@ class WorkflowInputs(unittest.TestCase):
                     self.assertIn("permissions", job)
 
     def test_merge_requires_a_dependabot_pr_from_the_same_repository(self):
-        merge = workflow("dependabot-auto-merge")["jobs"]["auto-merge"]
-        for condition in ("github.actor == 'dependabot[bot]'",
+        config = workflow("dependabot-auto-merge")
+        events = config[True]
+        self.assertEqual(set(events), {"pull_request", "workflow_call"})
+        self.assertEqual(events["pull_request"], {
+            "branches": ["main"], "types": ["opened", "synchronize", "reopened"],
+        })
+        review = config["jobs"]["verify"]
+        for condition in ("github.event_name == 'pull_request'",
+                          "github.event.sender.id == 49699333",
+                          "github.event.pull_request.commits == 1",
+                          "github.event.pull_request.user.id == 49699333",
                           "github.event.pull_request.user.login == 'dependabot[bot]'",
                           "github.event.pull_request.head.repo.full_name == github.repository",
                           "startsWith(github.event.pull_request.head.ref, 'dependabot/')",
-                          "github.event.pull_request.base.ref == 'main'"):
-            self.assertIn(condition, merge["if"].split(" && "))
-        for step in merge["steps"]:
-            self.assertFalse(step.get("uses", "").startswith("actions/checkout@"))
+                          "github.event.pull_request.base.ref == 'main'",
+                          "!github.event.pull_request.draft"):
+            self.assertIn(condition, review["if"].split(" && "))
+
+    def test_only_the_approved_revision_can_reach_the_writer(self):
+        jobs = workflow("dependabot-auto-merge")["jobs"]
+        review, writer = jobs["verify"], jobs["auto-merge"]
+        self.assertEqual(review["permissions"], {
+            "contents": "read", "pull-requests": "read", "checks": "read", "statuses": "read",
+        })
+        metadata = review["steps"][0]
+        self.assertRegex(metadata["uses"], r"^dependabot/fetch-metadata@[a-f0-9]{40}$")
+        self.assertNotIn("skip-commit-verification", metadata.get("with", {}))
+        self.assertNotIn("skip-verification", metadata.get("with", {}))
+        self.assertEqual(writer["needs"], "verify")
+        self.assertEqual(writer["if"], "needs.verify.outputs.head == github.event.pull_request.head.sha")
+        self.assertEqual(writer["permissions"], {
+            "contents": "write", "pull-requests": "write", "checks": "read", "statuses": "read",
+        })
+        self.assertEqual(review["outputs"]["head"], "${{ steps.checks.outputs.head }}")
+        self.assertEqual(review["steps"][-1]["if"], "steps.policy.outputs.eligible == 'true'")
+        self.assertEqual(writer["steps"][-1]["if"], "steps.checks.outputs.head == github.event.pull_request.head.sha")
+        self.assertEqual(review["steps"][-1]["run"], writer["steps"][0]["run"])
+        for job in (review, writer):
+            for step in job["steps"]:
+                self.assertFalse(step.get("uses", "").startswith("actions/checkout@"))
+                self.assertNotIn("${{", step.get("run", ""))
+        self.assertFalse(any("uses" in step for step in writer["steps"]))
