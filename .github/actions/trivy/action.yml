@@ -2,11 +2,14 @@ name: Check Trivy data and release packages
 description: Fetch a clean database, attest the scan and verify its expiry before upload.
 inputs:
   phase:
-    description: prepare before scans, verify after scans, or publish before uploading
+    description: prepare, verify, publish, pending, select or android
     required: true
   java-db:
     description: Require the Java index for Android packages
     default: 'false'
+  recheck-after:
+    description: For recovery, require fresh data newer than this UTC timestamp
+    default: ''
   valid-until:
     description: Earliest expiry returned by the scan
     default: ''
@@ -17,6 +20,15 @@ inputs:
     description: One directory of final release files per line
     default: ''
 outputs:
+  pending:
+    description: Whether any releases need a follow-up scan
+    value: ${{ steps.guard.outputs.pending }}
+  targets:
+    description: Releases ready for another scan
+    value: ${{ steps.guard.outputs.targets }}
+  cursor:
+    description: Last release in the ordered batch
+    value: ${{ steps.guard.outputs.cursor }}
   valid-until:
     description: Exclusive publication deadline in Unix seconds
     value: ${{ steps.guard.outputs.valid-until }}
@@ -53,8 +65,13 @@ runs:
       shell: bash
       env:
         PHASE: ${{ inputs.phase }}
+        RECHECK_AFTER: ${{ inputs.recheck-after }}
         JAVA_DB: ${{ inputs.java-db }}
         VALID_UNTIL: ${{ inputs.valid-until }}
         DIGEST: ${{ inputs.digest }}
         PACKAGE_DIRS: ${{ inputs.package-dirs }}
-      run: python3 -I "$GITHUB_ACTION_PATH/guard.py"
+      run: |
+        case "$PHASE" in
+          pending|select|android) python3 -I "$GITHUB_ACTION_PATH/recovery.py" ;;
+          *) python3 -I "$GITHUB_ACTION_PATH/guard.py" ;;
+        esac

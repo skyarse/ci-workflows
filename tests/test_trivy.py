@@ -35,6 +35,7 @@ class ReleaseSafety(unittest.TestCase):
 
     def guard(self, phase="verify", ok=True, **kwargs):
         self.out.write_text("")
+        self.summary.write_text("")
         env = dict(RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(self.out),
                    GITHUB_STEP_SUMMARY=str(self.summary), GITHUB_REF="refs/heads/main",
                    GITHUB_EVENT_NAME="push", PHASE=phase)
@@ -42,23 +43,61 @@ class ReleaseSafety(unittest.TestCase):
                                 capture_output=True, env={**os.environ, **env, **kwargs})
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+        self.log = result.stdout
+        if not ok:
+            self.assertEqual(self.out.read_text(), "")
         return dict(x.split("=", 1) for x in self.out.read_text().splitlines())
 
-    def test_deadline_is_earlier_of_next_update_and_age_limit(self):
-        for age, due, remaining in [(3, 5, 5), (21, 8, 3)]:
+    def test_next_update_is_a_refresh_hint_and_download_time_is_ignored(self):
+        for age, due in [(3, 5), (21, 0), (25, -1), (71, -40)]:
             self.metadata(age=age, due=due)
-            self.assertEqual(int(self.guard()["valid-until"]), NOW.timestamp() + remaining * 3600)
+            self.assertEqual(int(self.guard()["valid-until"]), NOW.timestamp() + (168 - age) * 3600)
+            self.assertIn("FRESH", self.summary.read_text())
+            self.assertNotIn("::warning::", self.log)
         self.assertIn("UTC", self.summary.read_text())
 
-    def test_today_downloaded_yesterday_built(self):
-        for age, due in [(25, 5), (4, -1), (12, 0)]:
-            self.metadata(age=age, due=due)
-            self.guard(ok=False)
-            self.guard(ok=False, GITHUB_REF="refs/tags/v1.0.0")
-            self.guard(ok=False, GITHUB_REF="refs/pull/1/merge", GITHUB_EVENT_NAME="pull_request")
-            verdict = self.guard(GITHUB_REF="refs/heads/dev")
-            self.assertFalse(verdict.get("valid-until"))
-            self.assertIn("STALE", self.summary.read_text())
+    def test_exact_boundaries(self):
+        import runpy
+        from unittest.mock import patch
+        with patch.dict(os.environ, RUNNER_TEMP=str(self.root)):
+            status = runpy.run_path(str(GUARD))["database_status"]
+        for seconds, expected in [(72*3600 - 1, "FRESH"), (72*3600, "WARNING"),
+                                  (168*3600 - 1, "WARNING"), (168*3600, "EXPIRED")]:
+            updated = NOW - dt.timedelta(seconds=seconds)
+            self.assertEqual(status(updated, updated + dt.timedelta(hours=24), NOW), expected)
+
+    def test_warning_keeps_a_publication_deadline(self):
+        for age in [72, 96, 167]:
+            self.metadata(age=age, due=-1)
+            deadline = self.guard()["valid-until"]
+            self.assertEqual(int(deadline), NOW.timestamp() + (168 - age) * 3600)
+            self.assertIn("WARNING", self.summary.read_text())
+            self.assertIn("::warning::Trivy db", self.log)
+            self.guard("publish", VALID_UNTIL=deadline)
+            self.assertIn("::warning::", self.log)
+
+    def test_seven_days_blocks_even_when_redownloaded(self):
+        for age in [168, 169, 240]:
+            self.metadata(age=age, due=24)
+            for ref, event in [("heads/main", "push"), ("heads/main", "schedule"),
+                               ("tags/v1.0.0", "push"), ("pull/1/merge", "pull_request"),
+                               ("heads/dev", "schedule")]:
+                self.guard(ok=False, GITHUB_REF="refs/" + ref, GITHUB_EVENT_NAME=event)
+                self.assertIn("EXPIRED", self.summary.read_text())
+            self.assertEqual(self.guard(GITHUB_REF="refs/heads/dev"), {})
+            self.assertIn("Publication blocked", self.log)
+            self.guard("publish", ok=False, VALID_UNTIL="")
+
+    def test_rescan_requires_a_newer_database_for_every_package(self):
+        after = (NOW - dt.timedelta(hours=3)).isoformat()
+        self.metadata("java-db", age=4)
+        self.guard(ok=False, RECHECK_AFTER=after)
+        self.metadata("java-db", age=3)
+        self.guard(ok=False, RECHECK_AFTER=after)
+        self.metadata("java-db", age=2)
+        self.guard(RECHECK_AFTER=after)
+        self.metadata(age=72)
+        self.guard(ok=False, RECHECK_AFTER=(NOW - dt.timedelta(days=6)).isoformat())
 
     def test_missing_corrupt_future_and_inconsistent_metadata(self):
         self.metadata().unlink()
@@ -77,10 +116,15 @@ class ReleaseSafety(unittest.TestCase):
 
     def test_java_when_required_or_present(self):
         self.guard(ok=False, JAVA_DB="true")
-        self.metadata("java-db", age=25)
+        self.metadata("java-db", age=168)
         self.guard(ok=False)
-        self.metadata("java-db", due=1)
-        self.assertEqual(int(self.guard(JAVA_DB="true")["valid-until"]), NOW.timestamp() + 3600)
+        self.metadata("java-db", age=100, due=-1)
+        self.assertEqual(int(self.guard(JAVA_DB="true")["valid-until"]), NOW.timestamp() + 68 * 3600)
+        self.assertIn("::warning::Trivy java-db", self.log)
+        self.metadata(age=167)
+        self.assertEqual(int(self.guard()["valid-until"]), NOW.timestamp() + 3600)
+        self.metadata(age=168)
+        self.guard(ok=False)
 
     def test_publish_checks_expiry_and_exact_files(self):
         file = self.root / "trivy-artifacts/apk/app.apk"
